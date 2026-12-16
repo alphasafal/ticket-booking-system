@@ -62,6 +62,31 @@ describe("booking confirmation", () => {
     expect(bookingCount).toBe(1);
   });
 
+  it("returns one booking to every simultaneous retry of the same checkout", async () => {
+    fixture = await createTestEventWithSeats({ seatCount: 1 });
+    const user = await createTestUser();
+    const other = await createTestUser();
+    extraUserIds = [user.id, other.id];
+    const eventId = fixture.event.id;
+    const { holdToken } = await holdSeats({ eventId, userId: user.id, seatIds: [fixture.seats[0].id] });
+    const request = { eventId, userId: user.id, holdToken, idempotencyKey: randomUUID() };
+
+    // Let the entire burst settle before inspecting state or cleaning up the fixture.
+    const results = await Promise.allSettled(Array.from({ length: 8 }, () => confirmBooking(request)));
+    const bookings = results.map((result) => {
+      if (result.status === "rejected") throw result.reason;
+      return result.value;
+    });
+
+    expect(bookings.filter((result) => result.isNew)).toHaveLength(1);
+    expect(new Set(bookings.map((result) => result.booking.id)).size).toBe(1);
+    expect(await prisma.booking.count({ where: { eventId } })).toBe(1);
+    await expect(confirmBooking({ ...request, idempotencyKey: randomUUID() })).rejects.toMatchObject({
+      code: "HOLD_NOT_FOUND",
+    });
+    await expect(confirmBooking({ ...request, userId: other.id })).rejects.toMatchObject({ code: "CONFLICT" });
+  });
+
   it("rejects checkout with an expired hold", async () => {
     fixture = await createTestEventWithSeats({ seatCount: 1 });
     const user = await createTestUser();

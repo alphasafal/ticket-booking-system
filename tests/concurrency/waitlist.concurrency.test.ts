@@ -104,6 +104,29 @@ describe("waitlist", () => {
     expect(confirmedBookingsForSeat).toBe(1);
   }, 20_000);
 
+  it("replays the same booking for concurrent retries of one waitlist acceptance", async () => {
+    fixture = await createTestEventWithSeats({ seatCount: 1 });
+    const eventId = fixture.event.id;
+    const buyer = await createTestUser();
+    const waiter = await createTestUser();
+    extraUserIds = [buyer.id, waiter.id];
+    const original = await bookSeat(eventId, buyer.id, fixture.seats[0].id);
+    await joinWaitlist({ eventId, userId: waiter.id, category: "STANDARD" });
+    await cancelBooking({ bookingId: original.id, userId: buyer.id });
+    const entry = await prisma.waitlistEntry.findFirstOrThrow({ where: { eventId, userId: waiter.id } });
+    const request = { waitlistEntryId: entry.id, userId: waiter.id, idempotencyKey: randomUUID() };
+
+    const results = await Promise.allSettled(Array.from({ length: 8 }, () => acceptWaitlistOffer(request)));
+    const bookings = results.map((result) => {
+      if (result.status === "rejected") throw result.reason;
+      return result.value;
+    });
+
+    expect(bookings.filter((result) => result.isNew)).toHaveLength(1);
+    expect(new Set(bookings.map((result) => result.booking.id)).size).toBe(1);
+    expect(await prisma.booking.count({ where: { eventId, userId: waiter.id } })).toBe(1);
+  });
+
   it("rejects acceptance by a user other than the one offered the seat", async () => {
     fixture = await createTestEventWithSeats({ seatCount: 1 });
     const seatId = fixture.seats[0].id;
