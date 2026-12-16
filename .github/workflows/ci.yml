@@ -4,7 +4,26 @@ permissions:
   contents: read
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: booking_ci
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ephemeral_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ci -d booking_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://ci:ephemeral_ci@127.0.0.1:5432/booking_ci
+      AUTH_SECRET: local-test-only-${{ github.run_id }}
+      RESEND_API_KEY: ""
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -14,3 +33,7 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run lint
+      - name: Apply migrations to the disposable database
+        run: npx --no-install prisma migrate deploy
+      - name: Run unit, integration and concurrency tests
+        run: npm test
