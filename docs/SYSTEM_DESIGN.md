@@ -18,7 +18,15 @@ Both run inside a single Postgres transaction that opens with `SELECT ... FOR UP
 
 Under a burst of concurrent requests for one seat, every request but one queues on that row's lock; each is served in turn, sees the current (possibly just-updated) row, and either wins or is correctly told `SEAT_UNAVAILABLE`. A concurrency test drives 20 simultaneous hold requests at a single seat and asserts exactly one success — this is the load-bearing test in the suite (`tests/concurrency/seat-hold.concurrency.test.ts`).
 
-Booking confirmation (`checkout`) is idempotent: the client supplies an `idempotencyKey`, unique on `Booking`. A retried request returns the original booking rather than creating a second one, both via a fast pre-check and by catching the unique-constraint violation if two retries race each other.
+### Retrying checkout and waitlist acceptance
+
+The client generates one `idempotencyKey` for a logical request and reuses it on retries. A unique constraint on `Booking` prevents duplicate rows. Only the caller that created a booking receives `isNew: true` and initiates the confirmation email.
+
+Two simultaneous requests can both miss the initial key lookup. One commits while the other waits for the seat or waitlist row. The waiting transaction can then see an empty hold or a completed offer and stop **before** an insert reaches the unique constraint.
+
+The service checks the key again after rollback on those two errors and on a key collision. It returns the committed booking only to its owner. Without a matching booking, the original error propagates. This costs an extra read on those error paths. Clients must use a fresh key for a different operation because the service does not compare request bodies.
+
+The [checkout](../tests/integration/booking.test.ts) and [waitlist](../tests/concurrency/waitlist.concurrency.test.ts) tests each send eight copies of one request. They check that the responses agree on the booking ID and that only one caller sees a new booking. The separate waitlist race uses distinct keys and expects a single successful acceptance.
 
 ## Waitlist auto-assignment
 

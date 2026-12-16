@@ -119,43 +119,39 @@ export interface IdempotentBookingResult {
   isNew: boolean;
 }
 
+async function findReplay(idempotencyKey: string, userId: string): Promise<IdempotentBookingResult | null> {
+  const existing = await prisma.booking.findUnique({
+    where: { idempotencyKey },
+    include: bookingWithSeatsInclude,
+  });
+  if (!existing) return null;
+  if (existing.userId !== userId) {
+    throw new ApiError("CONFLICT", "This request has already been processed.");
+  }
+  return { booking: mapBooking(existing), isNew: false };
+}
+
 /**
- * Runs `createFn` (which must create exactly one Booking with the given
- * idempotencyKey) and makes the whole operation idempotent: a retried
- * request with the same key returns the original booking instead of
- * creating a second one. Handles both the common case (fast pre-check) and
- * the race between two simultaneous retries (unique-constraint violation on
- * the insert itself).
+ * A retry can miss the initial lookup, wait on a row lock, then see a
+ * consumed hold or offer before it ever reaches the unique constraint.
+ * Read again after rollback so that a committed winner is visible.
  */
 export async function withIdempotentBooking(
   idempotencyKey: string,
   userId: string,
   createFn: () => Promise<BookingWithSeats>,
 ): Promise<IdempotentBookingResult> {
-  const existing = await prisma.booking.findUnique({
-    where: { idempotencyKey },
-    include: bookingWithSeatsInclude,
-  });
-  if (existing) {
-    if (existing.userId !== userId) {
-      throw new ApiError("CONFLICT", "This request has already been processed.");
-    }
-    return { booking: mapBooking(existing), isNew: false };
-  }
+  const existing = await findReplay(idempotencyKey, userId);
+  if (existing) return existing;
 
   try {
     const created = await createFn();
     return { booking: mapBooking(created), isNew: true };
   } catch (error) {
-    if (isIdempotencyKeyConflict(error)) {
-      const winner = await prisma.booking.findUniqueOrThrow({
-        where: { idempotencyKey },
-        include: bookingWithSeatsInclude,
-      });
-      if (winner.userId !== userId) {
-        throw new ApiError("CONFLICT", "This request has already been processed.");
-      }
-      return { booking: mapBooking(winner), isNew: false };
+    const consumed = error instanceof ApiError && (error.code === "HOLD_NOT_FOUND" || error.code === "OFFER_EXPIRED");
+    if (consumed || isIdempotencyKeyConflict(error)) {
+      const winner = await findReplay(idempotencyKey, userId);
+      if (winner) return winner;
     }
     throw error;
   }

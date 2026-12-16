@@ -1,6 +1,16 @@
 # Ticket Booking System
 
-A ticket booking platform for movies and concerts: venues and seat layouts, a live seat map, TTL-based seat holds with row-level concurrency protection, atomic checkout with QR tickets by email, cancellation, and FIFO per-category waitlists with time-limited offers.
+A PostgreSQL and TypeScript booking prototype that handles competing seat holds, checkout retries and a FIFO waitlist. Customers can select seats, receive QR tickets and cancel a booking. Checkout simulates payment.
+
+[![PostgreSQL checks](https://github.com/alphasafal/ticket-booking-system/actions/workflows/ci.yml/badge.svg)](https://github.com/alphasafal/ticket-booking-system/actions/workflows/ci.yml)
+
+| What can go wrong | Guarantee under test | Evidence |
+| --- | --- | --- |
+| 20 customers request the same seat | One hold succeeds. A group request either holds every seat or none. | [Seat races](tests/concurrency/seat-hold.concurrency.test.ts) |
+| A client retries while checkout is committing | Eight copies of the same request return one booking ID. Only one response marks it new. | [Checkout tests](tests/integration/booking.test.ts) |
+| Two requests try to accept one waitlist offer | Distinct keys compete for a single acceptance. Reusing the same key returns the original booking. | [Waitlist tests](tests/concurrency/waitlist.concurrency.test.ts) |
+
+[How the transaction handles retries](docs/SYSTEM_DESIGN.md#retrying-checkout-and-waitlist-acceptance) · [Database schema](docs/DATABASE.md) · [API reference](docs/API.md)
 
 ### 🔗 Live demo — **https://ticket-booking-system-alphasafals-projects.vercel.app**
 
@@ -12,8 +22,6 @@ Sign in with any of these (password `password123` for all):
 | Organiser | `organiser@ticketbooking.dev` |
 | Admin | `admin@ticketbooking.dev` |
 | Customer on a waitlist | `waitlisted@ticketbooking.dev` |
-
-**Docs:** [System design](docs/SYSTEM_DESIGN.md) · [API reference](docs/API.md) · [Database schema](docs/DATABASE.md)
 
 ### Quick tour
 
@@ -29,7 +37,7 @@ Sign in with any of these (password `password123` for all):
 - Venue and seat-layout management (rows, categories)
 - Event creation with per-category pricing and automatic per-event seat inventory
 - Live seat map (available / held / booked, short-polled) with accessible, non-color-only state indicators
-- Transactional seat holds with a configurable TTL, immune to double-booking under concurrency
+- Transactional seat holds with a configurable TTL and row-level locks
 - Idempotent checkout, unique human-readable booking references, QR ticket generation
 - Booking history and cancellation
 - Category-specific FIFO waitlists with automatic, atomic cancellation → offer handoff and time-limited offer expiry/advancement
@@ -160,7 +168,7 @@ Mail is sent through Resend from a verified domain (`send.safalgupta.tech`, DKIM
 npm test
 ```
 
-41 tests across three layers:
+Every push and pull request runs migrations and the test suite against a disposable PostgreSQL 16 database. The suite covers three layers.
 
 - **Unit** (`tests/unit`) — booking reference generation, pricing, TTL time math, centralized error mapping
 - **Integration** (`tests/integration`) — booking confirmation invariants (idempotency, hold ownership, expiry), cross-organiser event ownership, organiser revenue/seat-count aggregation, rate limiting
@@ -209,7 +217,7 @@ docs/           API.md, DATABASE.md, SYSTEM_DESIGN.md
 - Real-time seat updates use short polling (every 3s), not WebSockets, per the assignment's stated requirement.
 - Event cancellation (`status: CANCELLED`) does not cascade-cancel existing bookings — out of scope without a payment/refund system.
 - Rate limiting is a fixed window rather than a sliding one, so a burst can straddle a window boundary. It is deliberately backed by the existing Postgres rather than Redis, which the project's constraints exclude.
-- The local dev/test setup uses one Postgres database for both; a dedicated test database would be a natural next step for a larger team.
+- Local tests use the database configured by `DATABASE_URL`. Use a disposable database for test runs.
 
 ## Development highlights
 
